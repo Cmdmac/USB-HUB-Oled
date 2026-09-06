@@ -1,0 +1,7 @@
+# Build output
+obj/
+Debug/
+Release/
+
+# WorkBuddy workspace data
+.workbuddy/
