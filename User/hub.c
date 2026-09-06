@@ -107,27 +107,34 @@ static void fmt_cur(uint16_t ma, char out[6])
 }
 
 /*---------------------------------------------------------------------------
- * 组装一行: "OUT1 5.02V  830mA" (label+sp+v+sp+a = 4+1+5+1+5=16 字符)
+ * 组装一行: "OUT1:5.02V 830mA" (label+':'+v+sp+a = 4+1+5+1+5=16 字符)
  *-------------------------------------------------------------------------*/
 static void build_line(char ch, uint16_t mv, uint16_t ma, char out[HUB_LINE_MAX + 1])
 {
     char    v[6], a[6];
-    uint8_t k = 0, i;
+    uint8_t k = 0;
 
     out[k++] = 'O';
     out[k++] = 'U';
     out[k++] = 'T';
     out[k++] = ch;
+    out[k++] = ':';
 
     fmt_volt(mv, v);
     fmt_cur(ma, a);
 
-    for (i = 0; i < 2; i++) {
-        const char *p = (i == 0) ? v : a;
-
-        if (k < HUB_LINE_MAX) {
-            out[k++] = ' ';
+    /* 电压紧跟冒号, 电流前留一个空格 */
+    {
+        const char *p = v;
+        while (*p && k < HUB_LINE_MAX) {
+            out[k++] = *p++;
         }
+    }
+    if (k < HUB_LINE_MAX) {
+        out[k++] = ' ';
+    }
+    {
+        const char *p = a;
         while (*p && k < HUB_LINE_MAX) {
             out[k++] = *p++;
         }
