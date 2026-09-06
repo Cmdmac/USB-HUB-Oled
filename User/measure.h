@@ -1,11 +1,11 @@
 /********************************** (C) COPYRIGHT *********************************
  * File Name          : measure.h
- * Description        : OUT1/OUT2 电压电流数据源接口(占位/演示实现)
+ * Description        : OUT1/OUT2 电压电流数据源接口
  *
- *   !!! 接入真实硬件时, 只需修改 measure.c 里的 4 个取值函数:
- *       measure_voltage_mv(ch) / measure_current_ma(ch)
- *       把它们替换成你的 ADC 采样(分压+电流采样电阻)或 INA219/226 读取结果,
- *       界面层(hub)与 main 完全不用动。
+ *   数据源由 hub_config.h 的 HUB_USE_INA219 选择:
+ *     =1 读两片 INA219(0x40/0x41), 真实电压电流
+ *     =0 演示用模拟数据(三角波)
+ *   界面层(hub)与 main 完全不感知数据来源。
  **********************************************************************************/
 #ifndef __MEASURE_H
 #define __MEASURE_H

@@ -27,17 +27,20 @@
  *
  *文件说明(与 EVT 例程一致的 User 目录结构):
  *      main.c          - 本文件, 主循环 + 开机自检
- *      ssd1306.c/.h    - SSD1306 驱动 + 硬件 I2C1 主机收发 + 自检接口
+ *      i2c_bus.c/.h    - I2C1 公共总线层(OLED 与 INA219 共用, 软件/硬件双模式)
+ *      ssd1306.c/.h    - SSD1306 驱动 + 自检接口
+ *      ina219.c/.h     - INA219 电压电流计驱动(0x40/0x41, 与 OLED 同总线)
  *      font8x16.c/.h   - ASCII 8x16 点阵字库(0x20~0x7E)
  *      hub.c/.h        - 两行界面排版 + A/mA 单位自动切换
- *      hub_config.h    - 可裁剪配置(I2C 地址/速率/屏幕朝向/单位阈值/刷新节拍)
- *      measure.c/.h    - 电压电流数据源(当前为演示用模拟数据, 接真实采样改这里)
+ *      hub_config.h    - 可裁剪配置(I2C 地址/速率/屏幕朝向/单位阈值/INA219/刷新节拍)
+ *      measure.c/.h    - 电压电流数据源(HUB_USE_INA219=1 真实采样, =0 演示数据)
  */
 
 #include "debug.h"
 
 #include "hub.h"
 #include "hub_config.h"
+#include "i2c_bus.h"
 #include "measure.h"
 #include "ssd1306.h"
 
@@ -64,6 +67,11 @@ static void usb_hub_diag(void)
     p3d = ssd1306_is_addr_present(0x3D);
     printf("I2C probe 0x3C:%s 0x3D:%s\r\n",
            p3c ? "FOUND" : "-", p3d ? "FOUND" : "-");
+
+    /* 1.1) 探测两片 INA219(OUT1=0x40, OUT2=0x41) */
+    printf("I2C probe 0x40:%s 0x41:%s\r\n",
+           i2c_bus_probe(HUB_INA219_ADDR_CH1) ? "FOUND" : "-",
+           i2c_bus_probe(HUB_INA219_ADDR_CH2) ? "FOUND" : "-");
 
     /* 2) 配置地址上有没有屏幕 */
     if (ssd1306_probe()) {

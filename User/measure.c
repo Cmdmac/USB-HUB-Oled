@@ -1,20 +1,58 @@
 /********************************** (C) COPYRIGHT *********************************
  * File Name          : measure.c
- * Description        : OUT1/OUT2 电压电流数据源 (占位/演示)
+ * Description        : OUT1/OUT2 电压电流数据源
  *
- *   当前实现为"模拟数据"——用三角波让 OUT1 电流在 0.3~2.8A、OUT2 电流在
- *   0.25~1.45A 之间来回摆动, 电压做缓慢漂移, 专门用来验证屏幕的
- *   "电流 >=1A 显示 A、<1A 显示 mA" 自动切换。
- *
- *   ===== 接真实采样时替换这里 =====
- *   例: 用片内 ADC(10bit, VDD=3.3V 参考):
- *       电压: V_mv = adc * 3300 / 1024 * 分压比 ;
- *       电流: 见 ESP-Switch 同款 INA180A1(增益20)+100mR 采样电阻方案
- *             I_mA = (adc * 3300 / 1024) / 20 / 0.1 * 1000 (再考虑 2/3 分压)
- *   例: 用挂在同一 I2C1 总线上的 INA219/INA226(与 OLED 地址不冲突):
- *       在 measure_poll() 里按轮询读芯片寄存器做换算即可。
+ *   HUB_USE_INA219 = 1: 读两片 INA219(0x40/0x41) 寄存器取真实电压电流,
+ *                       采样电阻等校准参数在 hub_config.h; 器件掉线显示 0
+ *   HUB_USE_INA219 = 0: 演示数据 —— 三角波让 OUT1 电流在 0.3~2.8A、
+ *                       OUT2 在 0.25~1.45A 之间摆动, 验证 A/mA 自动切换
  **********************************************************************************/
 #include "measure.h"
+#include "hub_config.h"
+
+#if HUB_USE_INA219
+
+/*---------------------------------------------------------------------------
+ * 真实采样: INA219 (与 SSD1306 共享 I2C 总线, 总线已在 hub_init() 里就绪)
+ *-------------------------------------------------------------------------*/
+#include "ina219.h"
+
+static uint8_t s_ina_online[2];         /* 每通道在线标志 */
+
+void measure_init(void)
+{
+    s_ina_online[0] = ina219_begin(HUB_INA219_ADDR_CH1);
+    s_ina_online[1] = ina219_begin(HUB_INA219_ADDR_CH2);
+}
+
+/* measure_poll 无需推进任何状态, 保留空实现维持接口 */
+void measure_poll(void)
+{
+}
+
+uint16_t measure_voltage_mv(uint8_t ch)
+{
+    if (ch == 1 && s_ina_online[0]) {
+        return ina219_read_bus_mv(HUB_INA219_ADDR_CH1);
+    }
+    if (ch == 2 && s_ina_online[1]) {
+        return ina219_read_bus_mv(HUB_INA219_ADDR_CH2);
+    }
+    return 0;                           /* 通道不存在/器件掉线: 显示 0.00V */
+}
+
+uint16_t measure_current_ma(uint8_t ch)
+{
+    if (ch == 1 && s_ina_online[0]) {
+        return ina219_read_current_ma(HUB_INA219_ADDR_CH1);
+    }
+    if (ch == 2 && s_ina_online[1]) {
+        return ina219_read_current_ma(HUB_INA219_ADDR_CH2);
+    }
+    return 0;                           /* 通道不存在/器件掉线: 显示 0mA */
+}
+
+#else  /* 演示数据 */
 
 static uint32_t s_tick = 0;      /* 每次 measure_poll 前进 1 (默认 = 100ms) */
 
@@ -58,3 +96,5 @@ uint16_t measure_current_ma(uint8_t ch)
     /* OUT2: 250~1450mA 较快三角波(半周期 120 tick = 12s), 频繁跨越 1A */
     return tri_wave(s_tick, 120, 250, 1200);
 }
+
+#endif /* HUB_USE_INA219 */
