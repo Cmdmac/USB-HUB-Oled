@@ -4,7 +4,8 @@
  * Version            : V1.0.0
  * Date               : 2026/09/06
  * Description        : Main program body.
- *                      USB-HUB: 双通道电压/电流在 SSD1306 128x32 上分两行显示
+ *                      USB-HUB: 双通道电压/电流在 OLED 上显示
+ *                      (0.91寸 128x32 SSD1306 / 0.96寸 128x64 SSD1312, 见 hub_config.h)
  *********************************************************************************
  * Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Ltd.
  * Attention: This software (modified or not) and binary are used for
@@ -14,21 +15,24 @@
 /*
  *@Note
  *USB-HUB 双通道电压/电流显示
- *硬件: CH32V003 + SSD1306 128x32 OLED (I2C)
+ *硬件: CH32V003 + OLED (I2C), 屏幕型号见 hub_config.h 的 HUB_OLED_TYPE
+ *      0.91寸 128x32 SSD1306 或 0.96寸 128x64 SSD1312
  *接线: PC2 (I2C1_SCL) -> OLED SCL   (需上拉 2.2k~4.7k 至 3.3V)
  *      PC1 (I2C1_SDA) -> OLED SDA   (需上拉 2.2k~4.7k 至 3.3V)
  *      3.3V -> VCC, GND -> GND
+ *LED:  PD6 推挽输出, 主循环每 250ms 翻转一次(约 2Hz); 高电平亮, 低电平驱动则换极性
  *日志: SDI 单线打印(走 WCH-LinkE 调试口, 不占 UART 引脚), 工程宏 -DSDI_PRINT=1;
  *      用 WCH-LinkUtility(>=1.8) 勾选 Enable SDI Printf 并打开其 COM 口查看
  *
  *显示(每行 16 字符, 8x16 字模, 满宽 128 像素):
- *      行1: OUT1 5.02V 2.05A      电流 >=1A -> 单位 A
- *      行2: OUT2 5.01V 830mA      电流 <1A  -> 单位 mA
+ *  128x32 两行:  行1: OUT1:5.02V 2.05A    行2: OUT2:5.01V 830mA
+ *  128x64 四行:  标题 / OUT1 / OUT2 / 合计电流
  *
  *文件说明(与 EVT 例程一致的 User 目录结构):
  *      main.c          - 本文件, 主循环 + 开机自检
  *      i2c_bus.c/.h    - I2C1 公共总线层(OLED 与 INA219 共用, 软件/硬件双模式)
- *      ssd1306.c/.h    - SSD1306 驱动 + 自检接口
+ *      ssd1306.c/.h    - OLED 驱动 + 自检接口
+ *      oled_test.c/.h  - 屏幕点亮测试程序(HUB_OLED_TEST_MODE=1 时接管 main)
  *      ina219.c/.h     - INA219 电压电流计驱动(0x40/0x41, 与 OLED 同总线)
  *      font8x16.c/.h   - ASCII 8x16 点阵字库(0x20~0x7E)
  *      hub.c/.h        - 两行界面排版 + A/mA 单位自动切换
@@ -42,6 +46,7 @@
 #include "hub_config.h"
 #include "i2c_bus.h"
 #include "measure.h"
+#include "oled_test.h"
 #include "ssd1306.h"
 
 /*********************************************************************
@@ -100,6 +105,7 @@ static void usb_hub_diag(void)
 }
 #endif /* HUB_ENABLE_DIAG */
 
+
 /*********************************************************************
  * @fn      main
  *
@@ -109,8 +115,19 @@ static void usb_hub_diag(void)
  */
 int main(void)
 {
+    GPIO_InitTypeDef gpio_led = {0};
+    uint8_t led = 0;
+
     SystemCoreClockUpdate();          /* 更新全局内核时钟变量(延时依赖) */
     Delay_Init();                     /* EVT 标准 SysTick 延时初始化 */
+
+    /* LED(PD6): 推挽输出, 低电平/高电平直接驱动 */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOD, ENABLE);
+    gpio_led.GPIO_Pin   = GPIO_Pin_6;
+    gpio_led.GPIO_Mode  = GPIO_Mode_Out_PP;
+    gpio_led.GPIO_Speed = GPIO_Speed_30MHz;
+    GPIO_Init(GPIOD, &gpio_led);
+    GPIO_WriteBit(GPIOD, GPIO_Pin_6, Bit_RESET);    /* 初始熄灭(高=灭按实际电路调) */
 
     /* 日志通道: SDI 单线打印(走 WCH-Link 调试口, 不占 UART 引脚)。
      * 需在 .cproject 里加编译宏 -DSDI_PRINT=1(本工程已加), 否则走 USART PD5 分支。
@@ -121,7 +138,13 @@ int main(void)
     USART_Printf_Init(115200);
 #endif
 
-    /* 屏幕初始化: I2C1 + SSD1306 配置 + 清屏(内部含上电延时) */
+    /* 屏幕点亮测试模式(hub_config.h 的 HUB_OLED_TEST_MODE):
+     * 置 1 时直接进测试程序(死循环, 不返回), 用来定位"OLED 不亮"。 */
+#if HUB_OLED_TEST_MODE
+    oled_test_run();
+#endif
+
+    /* 屏幕初始化: I2C1 + 控制器配置 + 清屏(内部含上电延时) */
     hub_init();
 
     /* 演示数据初始化(接真实 ADC/INA 采样后可删) */
@@ -134,6 +157,10 @@ int main(void)
 #endif
 
     while (1) {
+        /* LED 闪烁: 每 250ms 翻转一次 PD6(约 2Hz 闪) */
+        led = !led;
+        GPIO_WriteBit(GPIOD, GPIO_Pin_6, led ? Bit_SET : Bit_RESET);
+
         /* 1) 采集/推进数据: 当前为模拟三角波, 换成真实采样即可 */
         measure_poll();
 

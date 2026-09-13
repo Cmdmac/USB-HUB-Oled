@@ -98,15 +98,63 @@ static uint8_t sw_sda_read(void)
     return GPIO_ReadInputDataBit(GPIOC, SW_SDA_PIN) == SET ? 1 : 0;
 }
 
+/* SCL 读回真实电平(用于等上升沿/判断卡死) */
+static uint8_t sw_scl_read(void)
+{
+    return GPIO_ReadInputDataBit(GPIOC, SW_SCL_PIN) == SET ? 1 : 0;
+}
+
 static void sw_half_delay(void)
 {
-    i2c_bus_delay_us(5);
+    i2c_bus_delay_us(HUB_I2C_BITBANG_HALF_US);
+}
+
+/*--------------------------------------------------------------------------
+ * 拉高 SCL 并等它"真的到高电平"(而不是固定延时后盲采样)
+ *
+ * 为什么需要: 开漏 + 上拉偏弱(10k) + 杜邦线/排线电容时, SCL 上升沿可能
+ * 慢到几百 ns~几 us。原来固定延时 5us 就下时钟, 从机在上升沿采到的可能
+ * 不是稳定的高电平 -> 偶发错位/错字, 而 ACK 检测未必报错(表现为屏幕
+ * 时不时半屏错乱)。这里改成等线上电平真的过 VIH 再继续, 顺便兼容从机
+ * 的时钟拉伸(SCL 被从机拉低时等它放开)。
+ * 等待上限 HUB_I2C_SCL_WAIT_US: 置 0 则退化为原来的固定延时行为。
+ * @return 1 = 已到高电平; 0 = 超时(SCL 被拉死: 上拉/供电/接线问题)
+ *------------------------------------------------------------------------*/
+static uint8_t sw_scl_high(void)
+{
+#if (HUB_I2C_SCL_WAIT_US > 0)
+    uint8_t t;
+
+    sw_scl(1);
+    for (t = 0; t < HUB_I2C_SCL_WAIT_US; t++) {
+        if (sw_scl_read()) {
+            return 1;
+        }
+        i2c_bus_delay_us(1);
+    }
+    return 0;               /* 超时: 调用方继续跑, 由错误计数/恢复机制兜底 */
+#else
+    sw_scl(1);
+    return sw_scl_read();   /* 不等待, 只回读一次(与旧版行为一致) */
+#endif
+}
+
+/*--------------------------------------------------------------------------
+ * 传输前确认总线空闲: 正常空闲时 SDA 被上拉拉高; 若 SDA 一直低, 说明
+ * 从机在上次传输中途掉电/被打断而卡住(它会把 SDA 拉死), 此时后面每一帧
+ * 都会失败 -> 屏幕半屏错乱/整体不动。先补时钟把它顶出去再开始。
+ *------------------------------------------------------------------------*/
+static void sw_bus_guard(void)
+{
+    if (!sw_sda_read()) {
+        i2c_bus_recover();
+    }
 }
 
 static void sw_i2c_start(void)
 {
     sw_sda(1);
-    sw_scl(1);
+    sw_scl_high();
     sw_half_delay();
     sw_sda(0);              /* SCL 高电平时 SDA 下降沿 = START */
     sw_half_delay();
@@ -119,7 +167,7 @@ static void sw_i2c_stop(void)
     sw_sda(0);
     sw_scl(0);
     sw_half_delay();
-    sw_scl(1);
+    sw_scl_high();
     sw_half_delay();
     sw_sda(1);              /* SCL 高电平时 SDA 上升沿 = STOP */
     sw_half_delay();
@@ -135,7 +183,7 @@ static uint8_t sw_i2c_write_byte(uint8_t b)
         sw_sda((b & 0x80) ? 1 : 0);
         b <<= 1;
         sw_half_delay();
-        sw_scl(1);
+        sw_scl_high();
         sw_half_delay();
         sw_scl(0);
         sw_half_delay();
@@ -144,7 +192,7 @@ static uint8_t sw_i2c_write_byte(uint8_t b)
     /* 第 9 个时钟: 释放 SDA, 读从机 ACK */
     sw_sda(1);
     sw_half_delay();
-    sw_scl(1);
+    sw_scl_high();
     sw_half_delay();
     ack = sw_sda_read();    /* 0 = 从机拉低 = ACK */
     sw_scl(0);
@@ -161,7 +209,7 @@ static uint8_t sw_i2c_read_byte(uint8_t ack)
     sw_sda(1);                              /* 释放 SDA 由从机驱动 */
     for (i = 0; i < 8; i++) {
         sw_half_delay();
-        sw_scl(1);
+        sw_scl_high();
         sw_half_delay();
         b = (uint8_t)((b << 1) | sw_sda_read());
         sw_scl(0);
@@ -170,7 +218,7 @@ static uint8_t sw_i2c_read_byte(uint8_t ack)
     /* 第 9 个时钟: 主机回 ACK/NACK */
     sw_sda(ack ? 0 : 1);
     sw_half_delay();
-    sw_scl(1);
+    sw_scl_high();
     sw_half_delay();
     sw_scl(0);
     sw_sda(1);                              /* 释放 SDA */
@@ -186,6 +234,7 @@ uint8_t i2c_bus_write_read(uint8_t addr7,
 {
     uint16_t i;
 
+    sw_bus_guard();                         /* SDA 被从机拉死时先恢复 */
     sw_i2c_start();
     if (!sw_i2c_write_byte((uint8_t)(addr7 << 1))) { goto fail; }
 
@@ -216,6 +265,7 @@ uint8_t i2c_bus_write(uint8_t addr7, const uint8_t *buf, uint16_t n)
         return 1;
     }
 
+    sw_bus_guard();                         /* SDA 被从机拉死时先恢复 */
     sw_i2c_start();
     if (!sw_i2c_write_byte((uint8_t)(addr7 << 1))) {
         s_bus_err++;
@@ -243,10 +293,48 @@ uint8_t i2c_bus_probe(uint8_t addr7)
 {
     uint8_t ok;
 
+    sw_bus_guard();
     sw_i2c_start();
     ok = sw_i2c_write_byte((uint8_t)(addr7 << 1));
     sw_i2c_stop();
     return ok;
+}
+
+/*==========================================================================
+ * 总线诊断(两种模式共用接口)
+ *   bit-bang 下 PC1/PC2 本来就是开漏输出, 释放=外部上拉拉高,
+ *   直接读输入寄存器即可得到真实线电平(经典做法)。
+ *========================================================================*/
+uint8_t i2c_bus_read_lines(void)
+{
+    uint8_t v = 0;
+
+    sw_sda(1);              /* 释放两条线, 免得自己把它拉低 */
+    sw_scl(1);
+    i2c_bus_delay_us(10);
+
+    if (sw_sda_read())                 { v |= 0x02; }   /* bit1 = SDA */
+    if (GPIO_ReadInputDataBit(GPIOC, SW_SCL_PIN) == SET) { v |= 0x01; }  /* bit0 = SCL */
+    return v;
+}
+
+void i2c_bus_recover(void)
+{
+    uint8_t i;
+
+    sw_sda(1);
+    sw_scl(1);
+    i2c_bus_delay_us(10);
+
+    /* 最多 9 个时钟: SDA 一旦被释放就停 */
+    for (i = 0; i < 9; i++) {
+        if (sw_sda_read()) {
+            break;
+        }
+        sw_scl(0); i2c_bus_delay_us(5);
+        sw_scl(1); i2c_bus_delay_us(5);
+    }
+    sw_i2c_stop();          /* 补一个规范 STOP, 让从机状态机归位 */
 }
 
 /*==========================================================================
@@ -462,6 +550,51 @@ uint8_t i2c_bus_probe(uint8_t addr7)
 
     I2C_GenerateSTOP(BUS_I2C, ENABLE);     /* 地址无 ACK: 没接/地址错/上拉或接线问题 */
     return 0;
+}
+
+/*==========================================================================
+ * 总线诊断(两种模式共用接口)
+ *   硬件模式下引脚是 AF_OD, 仍可直接读输入寄存器得到真实线电平;
+ *   手动打时钟前先临时切成普通开漏输出, 恢复完再 i2c_bus_init() 还原外设。
+ *========================================================================*/
+uint8_t i2c_bus_read_lines(void)
+{
+    uint8_t v = 0;
+
+    if (GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_1) == SET) { v |= 0x02; }  /* bit1 = SDA */
+    if (GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_2) == SET) { v |= 0x01; }  /* bit0 = SCL */
+    return v;
+}
+
+void i2c_bus_recover(void)
+{
+    GPIO_InitTypeDef gpio_its = {0};
+    uint8_t i;
+
+    /* 临时切成普通开漏输出, 手动驱动两条线 */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOC, ENABLE);
+    gpio_its.GPIO_Pin   = GPIO_Pin_1 | GPIO_Pin_2;
+    gpio_its.GPIO_Mode  = GPIO_Mode_Out_OD;
+    gpio_its.GPIO_Speed = GPIO_Speed_30MHz;
+    GPIO_Init(GPIOC, &gpio_its);
+
+    GPIO_SetBits(GPIOC, GPIO_Pin_1 | GPIO_Pin_2);
+    i2c_bus_delay_us(10);
+
+    for (i = 0; i < 9; i++) {
+        if (GPIO_ReadInputDataBit(GPIOC, GPIO_Pin_1) == SET) {
+            break;                                   /* SDA 已释放 */
+        }
+        GPIO_ResetBits(GPIOC, GPIO_Pin_2); i2c_bus_delay_us(5);
+        GPIO_SetBits(GPIOC, GPIO_Pin_2);   i2c_bus_delay_us(5);
+    }
+
+    /* 补一个规范 STOP: SCL 高时 SDA 由低变高 */
+    GPIO_ResetBits(GPIOC, GPIO_Pin_1); i2c_bus_delay_us(5);
+    GPIO_SetBits(GPIOC, GPIO_Pin_2);   i2c_bus_delay_us(5);
+    GPIO_SetBits(GPIOC, GPIO_Pin_1);   i2c_bus_delay_us(5);
+
+    i2c_bus_init();                                  /* 还原硬件 I2C 外设 */
 }
 
 #endif /* HUB_I2C_USE_BITBANG */

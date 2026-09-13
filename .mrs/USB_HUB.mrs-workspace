@@ -1,16 +1,16 @@
 {
 	"folders": [
 		{
+			"name": ".mrs",
 			"path": "."
 		},
 		{
-			"name": "USB_HUB",
-			"path": "D:\\work\\USB-HUB-CH32V003"
+			"name": "USB-HUB-CH32V003",
+			"path": ".."
 		}
 	],
 	"settings": {
 		"mrs.workspace.type": "project",
-		"mrs.init.arg": "",
 		"files.associations": {
 			"*.c": "c",
 			"*.h": "cpp",

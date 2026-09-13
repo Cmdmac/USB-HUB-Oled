@@ -11,12 +11,24 @@
 #include "hub_config.h"
 #include "ssd1306.h"
 
-/* 每行固定 16 字符: "OUT1" + 空格 + 电压(5) + 空格 + 电流(5) = 16 */
+/* 每行固定 16 字符: "OUT1" + ':' + 电压(5) + 空格 + 电流(5) = 16 */
 #define HUB_LINE_MAX    16
+
+/* 界面行数(8x16 字模): 128x32 放 2 行; 128x64 放 4 行 */
+#if (SSD1306_H >= 64)
+  #define HUB_UI_LINES  4
+#else
+  #define HUB_UI_LINES  2
+#endif
 
 /* 上一次已上屏的数值(相同则跳过整屏刷新, 省 I2C 带宽) */
 static uint16_t s_last_mv[2];
 static uint16_t s_last_ma[2];
+
+/* 连续跳过的刷新次数: 用来做"数值很久没变也强制重发一帧"的自愈。
+ * 理由: 万一从机收错了字节但 ACK 正常(纯电气干扰, 总线错误计数查不出来),
+ *       不强制重发的话, 这帧坏屏会一直挂在屏上(见 HUB_FORCE_REFRESH_EVERY)。 */
+static uint16_t s_skip = 0;
 
 /*---------------------------------------------------------------------------
  * 十进制整数写入 dst, 返回字符个数
@@ -142,6 +154,41 @@ static void build_line(char ch, uint16_t mv, uint16_t ma, char out[HUB_LINE_MAX 
     out[k] = '\0';
 }
 
+#if (HUB_UI_LINES >= 4)
+/*---------------------------------------------------------------------------
+ * 仅标签一行(128x64 标题行用)
+ *-------------------------------------------------------------------------*/
+static void build_label(const char *label, char out[HUB_LINE_MAX + 1])
+{
+    uint8_t k = 0;
+
+    while (*label && k < HUB_LINE_MAX) {
+        out[k++] = *label++;
+    }
+    out[k] = '\0';
+}
+
+/*---------------------------------------------------------------------------
+ * 标签 + 数值一行(128x64 合计行用): "TOTAL:" + ' ' + "2.08A"
+ *-------------------------------------------------------------------------*/
+static void build_label_value(const char *label, const char *value,
+                              char out[HUB_LINE_MAX + 1])
+{
+    uint8_t k = 0;
+
+    while (*label && k < HUB_LINE_MAX) {
+        out[k++] = *label++;
+    }
+    if (k < HUB_LINE_MAX) {
+        out[k++] = ' ';
+    }
+    while (*value && k < HUB_LINE_MAX) {
+        out[k++] = *value++;
+    }
+    out[k] = '\0';
+}
+#endif /* HUB_UI_LINES >= 4 */
+
 /*---------------------------------------------------------------------------
  * 对外接口
  *-------------------------------------------------------------------------*/
@@ -153,24 +200,55 @@ void hub_init(void)
 void hub_refresh(uint16_t v1_mv, uint16_t a1_ma,
                  uint16_t v2_mv, uint16_t a2_ma)
 {
-    char    line[2][HUB_LINE_MAX + 1];
-    uint8_t row[2] = { 0, 16 };          /* 128x32: 两行 16px 高的页对齐行 */
-    uint8_t i;
+    char    line[HUB_UI_LINES][HUB_LINE_MAX + 1];
+    uint8_t i, n;
 
-    /* 数值没变化就跳过(防止没意义的整屏刷新) */
+    /* 数值没变化就跳过(防止没意义的整屏刷新)。
+     * 但连续跳过 HUB_FORCE_REFRESH_EVERY 次后, 强制重发一帧:
+     * 这样"从机收错但 ACK 正常"造成的偶发坏屏最多存活约 2 秒就被覆盖。 */
     if (v1_mv == s_last_mv[0] && a1_ma == s_last_ma[0] &&
         v2_mv == s_last_mv[1] && a2_ma == s_last_ma[1]) {
+#if (HUB_FORCE_REFRESH_EVERY > 0)
+        if (++s_skip < HUB_FORCE_REFRESH_EVERY) {
+            return;
+        }
+        s_skip = 0;                  /* 到点: 落下去重画同一帧 */
+#else
         return;
+#endif
+    } else {
+        s_skip = 0;
     }
 
+#if (HUB_UI_LINES >= 4)
+    /* 0.96 寸 128x64: 4 行 —— 标题 / OUT1 / OUT2 / 两路合计电流 */
+    build_label("USB-HUB POWER", line[0]);
+    build_line('1', v1_mv, a1_ma, line[1]);
+    build_line('2', v2_mv, a2_ma, line[2]);
+    {
+        char total[6];
+        fmt_cur((uint16_t)(a1_ma + a2_ma), total);
+        build_label_value("TOTAL:", total, line[3]);
+    }
+    n = 4;
+#else
+    /* 0.91 寸 128x32: 2 行 —— OUT1 / OUT2(布局与旧版完全一致) */
     build_line('1', v1_mv, a1_ma, line[0]);
     build_line('2', v2_mv, a2_ma, line[1]);
+    n = 2;
+#endif
 
     ssd1306_clear();
-    for (i = 0; i < 2; i++) {
-        ssd1306_draw_text(0, row[i], line[i]);
+    for (i = 0; i < n; i++) {
+        ssd1306_draw_text(0, (uint8_t)(i * 16), line[i]);   /* 行距 16px, 页对齐 */
     }
-    ssd1306_update();
+
+    /* 整帧上屏失败(重试用尽)时不要提交 s_last_*:
+     * 下一轮主循环会当作"数值又变了"而重画同一帧 —— 坏帧自动自愈。
+     * 提交了的话, 屏上会一直停着"半屏错位"的坏画面(数值不变就跳过刷新)。 */
+    if (!ssd1306_update()) {
+        return;
+    }
 
     s_last_mv[0] = v1_mv;
     s_last_ma[0] = a1_ma;

@@ -35,6 +35,20 @@ uint8_t i2c_bus_write_read(uint8_t addr7,
 /* 只发地址看有无 ACK(不发数据): 1=设备在线, 0=无应答 */
 uint8_t i2c_bus_probe(uint8_t addr7);
 
+/*
+ * 读 SCL/SDA 两条线的当前电平(空闲态两根都应为高)。
+ * @return bit0 = SCL 电平, bit1 = SDA 电平 (1=高)
+ * 用途: SCL 不为高 => 上拉/供电/接线问题; SDA 被拉死在低 => 从机卡住了
+ */
+uint8_t i2c_bus_read_lines(void);
+
+/*
+ * 总线恢复: 从机若在传输中途掉电/复位, 可能把 SDA 一直拉低, 导致后面
+ * 所有传输全部失败。这里补发 9 个 SCL 时钟把它"顶"出去, 再补一个 STOP。
+ * 调用前应先确认 i2c_bus_read_lines() 的 SDA = 0 才需要恢复。
+ */
+void i2c_bus_recover(void);
+
 /* 总线级 I2C 传输失败累计(含 OLED 与 INA219 的所有传输) */
 uint16_t i2c_bus_get_err_count(void);
 void     i2c_bus_clear_err_count(void);
