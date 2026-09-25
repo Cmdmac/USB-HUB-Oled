@@ -39,9 +39,15 @@
                   ((float)HUB_INA219_SHUNT_MOHM / 1000.0f))) + 0.5f))
 
 /* 配置字: 16V 量程 + PGA/8 + 12bit 转换 + 连续测总线&分流
- *   BRNG=1(<<13) | PG=11(<<11, +-320mV) | BADC=11(<<7,12bit) |
- *   SADC=11(<<3,12bit) | MODE=111(连续 bus+shunt) */
-#define INA219_CONFIG_VALUE   0x3FF7
+ *   BRNG=0(bit13=0 -> 16V FSR) | PG=11(bit12-11, +-320mV) |
+ *   BADC=1111(bit10-7, 12bit x128 平均) | SADC=1110(bit6-3, 12bit x64 平均) |
+ *   MODE=111(连续 bus+shunt)
+ *
+ * 注意: BRNG 是 bit13(TI SBOS448 8.6.2.1): 0 = 16V FSR, 1 = 32V FSR,
+ *   而 Bus Voltage 寄存器的 LSB 随之翻倍(16V -> 4mV, 32V -> 8mV)。
+ *   本工程 INA219_BUS_MV_LSB 按 4mV 写, 所以 BRNG 必须为 0。
+ *   原值 0x3FF7 的 bit13=1(实际是 32V FSR), 母线电压只会读到一半。 */
+#define INA219_CONFIG_VALUE   0x1FF7
 
 /* 换算系数 */
 #define INA219_BUS_MV_LSB     4u        /* BUSV 寄存器: 4mV/LSB(15 位有效) */

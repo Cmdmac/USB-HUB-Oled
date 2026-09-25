@@ -56,7 +56,7 @@
 #define HUB_OLED_0P96_SSD1312   2
 #define HUB_OLED_0P96_SSD1306   3
 
-#define HUB_OLED_TYPE           HUB_OLED_0P96_SSD1312
+#define HUB_OLED_TYPE           HUB_OLED_0P91_SSD1306
 
 /* ADh = External or internal IREF Selection (SSD1312 独有, SSD1306 没有这条)
  *   SSD1312 命令表(p40): 数据字节 = 0 1 0 A[4] 0 0 0 0
@@ -153,7 +153,7 @@
  * !!! 换采样电阻只改 HUB_INA219_SHUNT_MOHM, 并确认
  *     满量程电流 * R_SHUNT <= 320mV, 否则调小 ina219.c 的 PGA
  *===================================================================*/
-#define HUB_USE_INA219          0     /* 1 = 读真实 INA219; 0 = 演示三角波数据 */
+#define HUB_USE_INA219          1     /* 1 = 读真实 INA219; 0 = 演示三角波数据 */
 #define HUB_INA219_ADDR_CH1     0x40  /* OUT1 的 INA219 (二进制 1000000) */
 #define HUB_INA219_ADDR_CH2     0x41  /* OUT2 的 INA219 (二进制 1000001) */
 #define HUB_INA219_SHUNT_MOHM   100   /* 采样电阻, 单位 mΩ —— 按实际板子修改! */
