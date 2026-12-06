@@ -38,9 +38,11 @@
 
 /*====================================================================
  * OLED 屏型号选择(三选一, 改 HUB_OLED_TYPE 即可)
- *   HUB_OLED_0P91_SSD1306 : 0.91 寸 128x32 SSD1306   <- 默认(当前在用)
- *   HUB_OLED_0P96_SSD1312 : 0.96 寸 128x64 SSD1312   <- 本次新增
- *   HUB_OLED_0P96_SSD1306 : 0.96 寸 128x64 SSD1306   (备选, 模块实为 1306 时选它)
+ *   HUB_OLED_0P91_SSD1306 : 0.91 寸 128x32 SSD1306
+ *   HUB_OLED_0P96_SSD1312 : 0.96 寸 128x64 SSD1312
+ *   HUB_OLED_0P96_SSD1306 : 0.96 寸 128x64 SSD1306   <- 当前在用
+ *     本板这块 0.96 屏实测是 1306 系: 用 8Dh 0x14(bit2 开泵)能亮,
+ *     用 1312 的 8Dh 0x72(bit1 开泵)全黑 —— 之前"屏坏了"的结论已撤销。
  *
  * !!! SSD1312 与 SSD1306 命令集大体兼容, 但以下参数取值不同, 选错会
  *     黑屏/镜像/过暗:  电荷泵 8Dh、SEG 配置 DAh、预充电 D9h、
@@ -56,7 +58,7 @@
 #define HUB_OLED_0P96_SSD1312   2
 #define HUB_OLED_0P96_SSD1306   3
 
-#define HUB_OLED_TYPE           HUB_OLED_0P91_SSD1306
+#define HUB_OLED_TYPE           HUB_OLED_0P96_SSD1306
 
 /* ADh = External or internal IREF Selection (SSD1312 独有, SSD1306 没有这条)
  *   SSD1312 命令表(p40): 数据字节 = 0 1 0 A[4] 0 0 0 0
@@ -88,7 +90,9 @@
   /* ---- 0.96 寸 128x64 SSD1306 ---- */
   #define HUB_OLED_H            64
   #define HUB_SSD1306_SEG       0xA1
-  #define HUB_SSD1306_COM       0xC0   /* 同一块 0.96" 模组, 贴装方向一致 -> 同 0xC0 */
+  #define HUB_SSD1306_COM       0xC0   /* COM 扫描方向: 实测 0xC8 时画面上下颠倒,
+                                        * 本模组要用 0xC0 (0xC8/0xC0 只影响上下,
+                                        * 不影响点亮) */
   #define HUB_SSD1306_COMCFG    0x12   /* DAh COM 引脚配置: 128x64 用 0x12 */
   #define HUB_SSD1306_CP        0x14
   #define HUB_SSD1306_PRECHG    0xF1
@@ -149,14 +153,17 @@
  * 7 位地址(用户指定):
  *   OUT1 -> 1000000 = 0x40  (A1=GND, A0=GND)
  *   OUT2 -> 1000001 = 0x41  (A1=GND, A0=VCC/3.3V)
- * 量程: 16V / PGA +-320mV, 采样电阻默认 0.1R -> 电流满量程 +-3.27A
+ * 量程: 16V / PGA +-320mV, 采样电阻 0.05R -> 电流满量程 +-3.27A
+ *       (3.27A * 0.05R = 164mV, 仍在 PGA/8 的 320mV 窗内)
  * !!! 换采样电阻只改 HUB_INA219_SHUNT_MOHM, 并确认
  *     满量程电流 * R_SHUNT <= 320mV, 否则调小 ina219.c 的 PGA
+ * !!! 这个值填错, 电流会**按比例**错: 填 2 倍实际值 => 读数小一半。
+ *     原理图 R3 = 50mΩ(R050 丝印), 所以这里是 50 而不是 100。
  *===================================================================*/
 #define HUB_USE_INA219          1     /* 1 = 读真实 INA219; 0 = 演示三角波数据 */
 #define HUB_INA219_ADDR_CH1     0x40  /* OUT1 的 INA219 (二进制 1000000) */
 #define HUB_INA219_ADDR_CH2     0x41  /* OUT2 的 INA219 (二进制 1000001) */
-#define HUB_INA219_SHUNT_MOHM   100   /* 采样电阻, 单位 mΩ —— 按实际板子修改! */
+#define HUB_INA219_SHUNT_MOHM   50    /* 采样电阻 R3 = 50mΩ —— 必须是实物阻值! */
 
 /*====================================================================
  * 主循环刷新周期(ms)与测量步长
